@@ -31,9 +31,9 @@ def get_numerical_statistics(values: np.ndarray) -> Tuple[float, float, float, f
     (1.0, 3.0, 2.0, 0.816496580927726)
     """
 
-    min_value = np.nanmin(values)
-    max_value = np.nanmax(values)
-    avg_value = np.nanmean(values)
-    std_value = np.nanstd(values)
+    min_value = float(np.nanmin(values))
+    max_value = float(np.nanmax(values))
+    avg_value = float(np.nanmean(values))
+    std_value = float(np.nanstd(values))
 
     return min_value, max_value, avg_value, std_value

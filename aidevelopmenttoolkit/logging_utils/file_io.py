@@ -510,6 +510,57 @@ def load_file(
             logger.error(f"Unsupported return type: '{return_type}'. Supported: 'numpy', 'pil'.", TypeError)
 
 
+def download_from_s3(
+        path: str,
+        destination_folder: str,
+        process_rank: int = 0,
+    ) -> None:
+    """
+    Download an S3 object to a local folder without parsing its content.
+
+    Only paths beginning with `s3://` are accepted. Any file format can be
+    downloaded. Displays a `tqdm` progress bar during the download.
+
+    Parameters
+    ----------
+    path : str
+        S3 path to the file, in the format `s3://bucket/key`.
+
+    destination_folder : str
+        Local folder in which to save the downloaded object. The folder is
+        created if it does not exist. The file is named after the key's
+        basename and an existing file is overwritten.
+
+    process_rank : int, default=0
+        Rank of the current process (for distributed setups). This is used
+        to determine the tqdm position, so multiple processes can display
+        progress bars without overlapping.
+
+    Examples
+    --------
+    >>> download_from_s3("s3://my-bucket/data/file.npy", "./downloads")
+    >>> download_from_s3(
+    ...     "s3://my-bucket/data/archive.zip",
+    ...     destination_folder="./downloads",
+    ...     process_rank=1,
+    ... )
+    """
+
+    if not path.startswith("s3://"):
+        logger.error("Invalid S3 path. Expected format: 's3://bucket/key'.", ValueError)
+
+    bucket, key = parse_s3_path(path)
+    client = create_s3_client()
+
+    read_s3_object(
+        client=client,
+        bucket=bucket,
+        key=key,
+        process_rank=process_rank,
+        destination_folder=destination_folder,
+    )
+
+
 def file_exists(path: str) -> bool:
     """
     Checks if a file exists. Works for both local and S3 paths.

@@ -516,7 +516,7 @@ def download_from_s3(
         process_rank: int = 0,
     ) -> None:
     """
-    Download an S3 object to a local folder without parsing its content.
+    Download an S3 object or folder tree without parsing file contents.
 
     Only paths beginning with `s3://` are accepted. Any file format can be
     downloaded. Displays a `tqdm` progress bar during the download.
@@ -524,12 +524,17 @@ def download_from_s3(
     Parameters
     ----------
     path : str
-        S3 path to the file, in the format `s3://bucket/key`.
+        S3 path to a file or folder, in the format `s3://bucket/key`.
+        A trailing slash identifies a folder. Without a trailing slash,
+        an exact object is downloaded if it exists; otherwise the path is
+        treated as a folder prefix.
 
     destination_folder : str
         Local folder in which to save the downloaded object. The folder is
-        created if it does not exist. The file is named after the key's
-        basename and an existing file is overwritten.
+        created if it does not exist. A single file is named after the key's
+        basename. For folders, the contents are downloaded directly into
+        this folder, preserving subdirectories without including the S3
+        folder's root name. Existing files are overwritten.
 
     process_rank : int, default=0
         Rank of the current process (for distributed setups). This is used
@@ -544,6 +549,8 @@ def download_from_s3(
     ...     destination_folder="./downloads",
     ...     process_rank=1,
     ... )
+    >>> download_from_s3("s3://my-bucket/data/", "./downloads")
+    >>> # data/sub/file.npy is saved as ./downloads/sub/file.npy.
     """
 
     if not path.startswith("s3://"):
@@ -552,13 +559,60 @@ def download_from_s3(
     bucket, key = parse_s3_path(path)
     client = create_s3_client()
 
-    read_s3_object(
-        client=client,
-        bucket=bucket,
-        key=key,
-        process_rank=process_rank,
-        destination_folder=destination_folder,
-    )
+    if not key.endswith("/"):
+        try:
+            client.head_object(Bucket=bucket, Key=key)
+        except ClientError as e:
+            if e.response["Error"]["Code"] not in ("404", "NoSuchKey", "NotFound"):
+                raise
+        else:
+            read_s3_object(
+                client=client,
+                bucket=bucket,
+                key=key,
+                process_rank=process_rank,
+                destination_folder=destination_folder,
+            )
+            return
+
+    prefix = key if key.endswith("/") else f"{key}/"
+    destination_root = os.path.realpath(destination_folder)
+    paginator = client.get_paginator("list_objects_v2")
+    found = False
+
+    for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
+        for obj in page.get("Contents", []):
+            object_key = obj["Key"]
+            relative_path = object_key[len(prefix):]
+            is_folder = object_key.endswith("/")
+            parts = relative_path[:-1].split("/") if is_folder else relative_path.split("/")
+
+            if object_key == prefix:
+                os.makedirs(destination_folder, exist_ok=True)
+                found = True
+                continue
+
+            if not object_key.startswith(prefix) or any(part in ("", ".", "..") for part in parts):
+                logger.error(f"Unsafe S3 object key: '{object_key}'.", ValueError)
+
+            local_path = os.path.join(destination_root, *parts)
+            if os.path.commonpath((destination_root, os.path.realpath(local_path))) != destination_root:
+                logger.error(f"S3 object '{object_key}' would escape the destination folder.", ValueError)
+
+            if is_folder:
+                os.makedirs(local_path, exist_ok=True)
+            else:
+                read_s3_object(
+                    client=client,
+                    bucket=bucket,
+                    key=object_key,
+                    process_rank=process_rank,
+                    destination_folder=os.path.dirname(local_path),
+                )
+            found = True
+
+    if not found:
+        logger.error(f"S3 object or folder '{path}' does not exist.", FileNotFoundError)
 
 
 def file_exists(path: str) -> bool:

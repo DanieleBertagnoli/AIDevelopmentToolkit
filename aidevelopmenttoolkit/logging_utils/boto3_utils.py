@@ -1,4 +1,4 @@
-from typing import Tuple
+from typing import Optional, Tuple, overload
 
 import io
 import os
@@ -52,14 +52,37 @@ def create_s3_client():
     )
 
 
+@overload
 def read_s3_object(
         client,
         bucket: str,
         key: str,
         process_rank: int = 0,
+        destination_folder: None = None,
     ) -> bytes:
+    ...
+
+
+@overload
+def read_s3_object(
+        client,
+        bucket: str,
+        key: str,
+        process_rank: int = 0,
+        destination_folder: Optional[str] = None,
+    ) -> Optional[bytes]:
+    ...
+
+
+def read_s3_object(
+        client,
+        bucket: str,
+        key: str,
+        process_rank: int = 0,
+        destination_folder: Optional[str] = None,
+    ) -> Optional[bytes]:
     """
-    Download an S3 object and return its content as bytes.
+    Download an S3 object to memory or to a local destination folder.
 
     Displays a `tqdm` progress bar during the download, using the
     object's `Content-Length` as the total when available.
@@ -80,21 +103,32 @@ def read_s3_object(
         This it used to determine the tqdm position, so that multiple processes 
         can display progress bars without overlapping.
 
+    destination_folder : Optional[str], default=None
+        If `None`, return the object's content as bytes. Otherwise, download
+        directly to this local folder, creating it if needed. The file is
+        named after the key's basename and an existing file is overwritten.
+
     Returns
     -------
-    bytes
-        Raw content of the S3 object.
+    bytes or None
+        Raw content of the S3 object when `destination_folder` is `None`.
+        Otherwise, `None` after downloading the file.
 
     Examples
     --------
     >>> client = create_s3_client()
     >>> data = read_s3_object(client, bucket="my-bucket", key="data/file.npy")
+    >>> read_s3_object(
+    ...     client,
+    ...     bucket="my-bucket",
+    ...     key="data/file.npy",
+    ...     process_rank=0,
+    ...     destination_folder="./downloads",
+    ... )
     """
 
     response = client.head_object(Bucket=bucket, Key=key)
     total = response["ContentLength"]
-
-    buffer = io.BytesIO()
 
     config = TransferConfig(
         multipart_threshold=_CHUNK_SIZE,
@@ -111,6 +145,19 @@ def read_s3_object(
         leave=False,
         position=process_rank,
     ) as progress:
+        if destination_folder is not None:
+            os.makedirs(destination_folder, exist_ok=True)
+            destination_path = os.path.join(destination_folder, os.path.basename(key))
+            client.download_file(
+                bucket,
+                key,
+                destination_path,
+                Config=config,
+                Callback=lambda n: progress.update(n),
+            )
+            return None
+
+        buffer = io.BytesIO()
         client.download_fileobj(
             bucket,
             key,
